@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { ChevronDown, ChevronUp, Loader2, Pause, Play, Volume2 } from 'lucide-react';
 import { apiUrl, assetUrl } from '../lib/apiConfig';
+import { getOfflineClip, putOfflineClip } from '../lib/offlineAudioDb';
 import { useAserStore } from '../store/useAserStore';
 
 const SPEEDS: Array<1 | 1.15 | 1.25 | 1.5> = [1, 1.15, 1.25, 1.5];
@@ -139,15 +140,32 @@ export const CairoAudioPlayer: React.FC<CairoAudioPlayerProps> = ({
     setStatus('loading');
     setStatusNote('Preparing Cairo mentor voice...');
 
-    // 1. Try pre-recorded .m4a asset first
+    const storageKey = staticRelPath || id;
+
+    // 0. Check permanent IndexedDB offline store FIRST (0ms, iOS Safari Airplane-Mode safe!)
+    const offlineBlob = await getOfflineClip(storageKey);
+    if (offlineBlob) {
+      const blobUrl = URL.createObjectURL(offlineBlob);
+      setCachedBlobUrl(blobUrl);
+      await playUrl(blobUrl);
+      return;
+    }
+
+    // 1. Try pre-generated .m4a asset as Blob (iOS Safari safe!)
     if (staticRelPath) {
       try {
         const url = assetUrl(staticRelPath);
-        const headResp = await fetch(url, { method: 'HEAD' });
-        const ct = headResp.headers.get('content-type') || '';
-        if (headResp.ok && ct.startsWith('audio/')) {
-          await playUrl(url);
-          return;
+        const resp = await fetch(url);
+        const ct = (resp.headers.get('content-type') || '').toLowerCase();
+        if (resp.ok && (ct.startsWith('audio/') || ct.includes('mp4') || ct.includes('octet-stream'))) {
+          const blob = await resp.blob();
+          if (blob.size > 512) {
+            void putOfflineClip(storageKey, blob);
+            const blobUrl = URL.createObjectURL(blob);
+            setCachedBlobUrl(blobUrl);
+            await playUrl(blobUrl);
+            return;
+          }
         }
       } catch {
         // Fall through to live /api/tts
@@ -173,10 +191,13 @@ export const CairoAudioPlayer: React.FC<CairoAudioPlayerProps> = ({
       const ct = resp.headers.get('content-type') || '';
       if (resp.ok && ct.startsWith('audio/')) {
         const blob = await resp.blob();
-        const blobUrl = URL.createObjectURL(blob);
-        setCachedBlobUrl(blobUrl);
-        await playUrl(blobUrl);
-        return;
+        if (blob.size > 512) {
+          void putOfflineClip(storageKey, blob);
+          const blobUrl = URL.createObjectURL(blob);
+          setCachedBlobUrl(blobUrl);
+          await playUrl(blobUrl);
+          return;
+        }
       }
       setStatus('transcript-fallback');
       setShowTranscript(true);

@@ -2,6 +2,7 @@ import React, { useEffect, useMemo } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { ArrowRight, BookOpen, CheckCircle2, FileCheck2, ShieldCheck, Wrench } from 'lucide-react';
 import { PWAInstallButton } from '../components/PWAInstallButton';
+import { OfflineAudioCard } from '../components/OfflineAudioCard';
 import { useCoachContext } from '../context/CoachContext';
 import { ARCHETYPES } from '../data/archetypes';
 import { rankArchetypesByRoi } from '../engine/roi';
@@ -318,6 +319,9 @@ export const CockpitView: React.FC = () => {
           </div>
         </div>
       </section>
+
+      {/* Permanent IndexedDB Offline Audio Download for iPhone / PWA */}
+      <OfflineAudioCard />
     </div>
   );
 };
