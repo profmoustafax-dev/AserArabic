@@ -154,9 +154,9 @@ export const CairoAudioPlayer: React.FC<CairoAudioPlayerProps> = ({
       }
     }
 
-    // 2. Live /api/tts via Gemini Live (24s timeout)
+    // 2. Live /api/tts via Gemini Live (90s timeout for multi-chunk uncapped walkthroughs)
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 24000);
+    const timeout = setTimeout(() => controller.abort(), 90000);
     try {
       const resp = await fetch(apiUrl('/api/tts'), {
         method: 'POST',
@@ -164,7 +164,8 @@ export const CairoAudioPlayer: React.FC<CairoAudioPlayerProps> = ({
         body: JSON.stringify({
           text: scriptAr,
           voiceName,
-          mode: 'ar-EG-male',
+          voiceVariant: voiceName,
+          mode: voiceName === 'Charon' ? 'ar-EG-rescue' : 'ar-EG-male',
         }),
         signal: controller.signal,
       });

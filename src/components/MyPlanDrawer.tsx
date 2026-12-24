@@ -46,25 +46,37 @@ export async function fetchOrBuildDailyPlan(forceRefresh = false): Promise<Daily
   const securedMarks = store.getTotalSecuredMarks();
 
   try {
+    const mappedArchetypes = ranked.map((r) => ({
+      id: r.archetype.id,
+      title: `${r.archetype.branchAr}: ${r.archetype.titleAr}`,
+      titleAr: r.archetype.titleAr,
+      branchAr: r.archetype.branchAr,
+      maxMarks: r.archetype.maxMarks,
+      securedMarks: r.securedMarks,
+      roiScore: r.roiScore,
+      attempts:
+        (store.progressByArchetype[r.archetype.id]?.gmAttempts ?? 0) +
+        (store.progressByArchetype[r.archetype.id]?.cloneAttempts ?? 0),
+      flagged: r.memorizationFlagged,
+    }));
+    const weakArchetypes = mappedArchetypes.filter((a) => a.attempts > 0 && a.securedMarks < a.maxMarks).slice(0, 8);
+    const unstudiedArchetypes = mappedArchetypes.filter((a) => a.attempts === 0).slice(0, 10);
+
     const resp = await fetch(apiUrl('/api/coach'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
+        requestKind: 'daily_plan',
         mode: 'daily_plan',
+        subjectId: 'arabic-prep3',
+        studentAlias: 'Aser',
+        daysLeft: daysRemaining,
         daysRemaining,
         securedMarks,
-        archetypes: ranked.map((r) => ({
-          id: r.archetype.id,
-          titleAr: r.archetype.titleAr,
-          branchAr: r.archetype.branchAr,
-          maxMarks: r.archetype.maxMarks,
-          securedMarks: r.securedMarks,
-          roiScore: r.roiScore,
-          attempts:
-            (store.progressByArchetype[r.archetype.id]?.gmAttempts ?? 0) +
-            (store.progressByArchetype[r.archetype.id]?.cloneAttempts ?? 0),
-          flagged: r.memorizationFlagged,
-        })),
+        totalMarks: 40,
+        weakArchetypes,
+        unstudiedArchetypes,
+        archetypes: mappedArchetypes,
       }),
     });
 
@@ -72,14 +84,35 @@ export async function fetchOrBuildDailyPlan(forceRefresh = false): Promise<Daily
       const data = (await resp.json()) as {
         headlineAr?: string;
         strategyAr?: string;
-        missions?: DailyStudyPlan['missions'];
+        summaryAr?: string;
+        missions?: Array<Record<string, unknown>>;
+        plan?: { greeting?: string; mentorNote?: string; summaryAr?: string; missions?: Array<Record<string, unknown>> };
       };
-      if (data.headlineAr && Array.isArray(data.missions) && data.missions.length > 0) {
+      const rawMissions = Array.isArray(data.missions) && data.missions.length > 0
+        ? data.missions
+        : Array.isArray(data.plan?.missions)
+          ? data.plan!.missions!
+          : [];
+      const resolvedHeadline = (data.headlineAr || data.plan?.greeting || '').trim();
+      if (resolvedHeadline && rawMissions.length > 0) {
+        const normalizedMissions: DailyStudyPlan['missions'] = rawMissions.slice(0, 3).map((m) => {
+          const aid = String(m.archetypeId || m.id || 'A01');
+          const found = ARCHETYPES.find((a) => a.id === aid);
+          const mins = Number(m.estMinutes ?? m.durationMin ?? m.estimatedMinutes ?? 15);
+          const marks = Number(m.targetMarks ?? m.marksGain ?? m.expectedMarks ?? found?.maxMarks ?? 3);
+          return {
+            archetypeId: aid,
+            titleAr: String(m.titleAr || m.title || m.titleEn || (found ? `${found.branchAr}: ${found.titleAr}` : aid)),
+            reasonAr: String(m.reasonAr || m.reason || 'أولوية عالية في عائد الدرجات للساعة.'),
+            estMinutes: Number.isFinite(mins) ? mins : 15,
+            targetMarks: Number.isFinite(marks) ? marks : 3,
+          };
+        });
         const plan: DailyStudyPlan = {
           generatedAtISO: new Date().toISOString(),
-          headlineAr: data.headlineAr,
-          strategyAr: data.strategyAr || '',
-          missions: data.missions.slice(0, 3),
+          headlineAr: resolvedHeadline,
+          strategyAr: (data.strategyAr || data.summaryAr || data.plan?.summaryAr || data.plan?.mentorNote || '').trim(),
+          missions: normalizedMissions,
           source: 'gemini-helium',
         };
         store.setDailyPlan(plan);

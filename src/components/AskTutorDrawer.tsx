@@ -37,25 +37,37 @@ export const AskTutorDrawer: React.FC = () => {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          requestKind: 'ask_tutor',
           mode: 'ask_tutor',
+          subjectId: 'arabic-prep3',
+          studentAlias: 'Aser',
           question: q,
+          currentScreen: screenCtx.currentScreen,
+          currentArchetypeId: screenCtx.currentArchetypeId,
+          currentArchetypeTitle: screenCtx.currentArchetypeTitleAr,
+          currentAudioScript: screenCtx.currentAudioScript,
+          visibleControls: screenCtx.visibleControls,
+          isSealedExam: screenCtx.isSealedExam,
           context: screenCtx,
         }),
       });
       const data = (await resp.json()) as {
         replyAr?: string;
+        answerAr?: string;
+        reply?: string;
         hermeticBlocked?: boolean;
         error?: string;
         message?: string;
       };
 
-      if (resp.ok && data.replyAr) {
+      const resolvedReply = (data.replyAr || data.answerAr || data.reply || '').trim();
+      if (resp.ok && resolvedReply) {
         setMessages((prev) => [
           ...prev,
           {
             id: `t-${Date.now()}`,
             role: 'tutor',
-            text: data.replyAr!,
+            text: resolvedReply,
             hermeticBlocked: Boolean(data.hermeticBlocked),
           },
         ]);

@@ -15,6 +15,8 @@ export function getApiBaseUrl(): string {
     if (host === 'localhost' || host === '127.0.0.1' || host.endsWith('.ai.studio') || host.endsWith('.run.app')) {
       return '';
     }
+    if (configured) return configured.replace(/\/+$/, '');
+    if (host.endsWith('github.io')) return 'https://cinderella-science.vercel.app';
   }
   return configured.replace(/\/+$/, '');
 }
