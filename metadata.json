@@ -1,0 +1,6 @@
+{
+  "name": "Project Aser: Prep 3 Arabic — اللغة العربية",
+  "description": "Exam-first, backward-chained adaptive Arabic Certificate exam cockpit for Egypt Prep 3 (Grade 9) — 40 marks, 150 minutes, RTL visual whiteboards, Cairo mentor voice, and sealed MOE mirror exams.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
