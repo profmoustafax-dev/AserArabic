@@ -2,93 +2,293 @@ import React, { useMemo } from 'react';
 import { ARCHETYPES } from '../data/archetypes';
 import { ArabicWhiteboard } from '../components/ArabicWhiteboard';
 import { CairoAudioPlayer } from '../components/CairoAudioPlayer';
+import {
+  gradeCorrectTransform,
+  gradeExpressionRubric,
+  gradeExtractPassage,
+  gradeIrabStepper,
+  gradeReadingPoetry,
+} from '../engine/grading';
 import { parseDrop } from './contract';
 import {
   GuidedMissionWizard,
-  type WizardExamQuestion,
+  pickDiverseQuestions,
+  shuffleArray,
+  shuffleMcqOptions,
+  type WizardAnswer,
   type WizardLessonBundle,
-  type WizardPracticeQuestion,
+  type WizardQuestion,
 } from './GuidedMissionWizard';
 import type { ArabicArchetype, ArchetypeVariant } from '../types/curriculum';
 
-function variantToPractice(v: ArchetypeVariant, arch: ArabicArchetype): WizardPracticeQuestion {
+function variantChallengeToQuestion(
+  v: ArchetypeVariant,
+  arch: ArabicArchetype,
+  suffix: string,
+): WizardQuestion {
   const c = v.challenge;
+  const baseId = `${v.id}-ch`;
+
   if (c.type === 'irab_stepper') {
-    const idx = Math.max(0, c.functionOptions.indexOf(c.correctFunction));
+    const fnOpts = shuffleArray(c.functionOptions);
+    const caseOpts = shuffleArray(c.caseOptions);
+    const signOpts = shuffleArray(c.signOptions);
+    const modelStr = `${c.correctFunction} ${c.correctCase} ${c.correctSign}`;
+
     return {
-      id: v.id,
+      id: `${baseId}-${suffix}`,
+      baseId,
+      formatBadge: 'Irab 3-Step',
+      kind: 'multi_step',
+      dir: 'rtl',
       context: c.sentenceAr,
-      prompt: `ما الإعراب الصحيح لكلمة «${c.targetWordAr}»؟`,
-      options: c.functionOptions,
-      correctIndex: idx,
+      prompt: c.promptAr,
       hint: c.hintAr,
-      whyRight: v.correctFeedbackAr,
-      whyWrong: `${v.trapFeedbackAr} — الإجابة الصحيحة: ${c.correctFunction} (${c.correctCase} ${c.correctSign}).`,
-      dir: 'rtl',
+      steps: [
+        { id: 'fn', label: 'الوظيفة النحوية', options: fnOpts, dir: 'rtl' },
+        { id: 'case', label: 'الحالة الإعرابية', options: caseOpts, dir: 'rtl' },
+        { id: 'sign', label: 'علامة الإعراب', options: signOpts, dir: 'rtl' },
+      ],
+      grade: (ans: WizardAnswer) => {
+        const fn = ans.multiStep?.fn ?? '';
+        const grammaticalCase = ans.multiStep?.case ?? '';
+        const sign = ans.multiStep?.sign ?? '';
+        const res = gradeIrabStepper(
+          c,
+          { fn, grammaticalCase, sign },
+          arch.maxMarks,
+          v.correctFeedbackAr,
+          v.trapFeedbackAr,
+        );
+        return {
+          isCorrect: res.passed,
+          userAnswerDisplay: `${fn || '—'} · ${grammaticalCase || '—'} · ${sign || '—'}`,
+          modelAnswerDisplay: res.modelAnswerAr ?? modelStr,
+          whyRight: res.feedbackAr,
+          whyWrong: res.feedbackAr,
+          explanation: res.feedbackAr,
+        };
+      },
     };
   }
-  if (c.type === 'reading_poetry') {
+
+  if (c.type === 'correct_transform') {
     return {
-      id: v.id,
-      context: `${c.excerptTitleAr}\n${c.excerptLinesAr.join(' / ')}`,
-      prompt: c.mcqPromptAr,
-      options: c.mcqOptions,
-      correctIndex: c.correctMcqIndex,
-      hint: c.hintAr,
-      whyRight: v.correctFeedbackAr,
-      whyWrong: `${v.trapFeedbackAr} — الإجابة الصحيحة: ${c.mcqOptions[c.correctMcqIndex]}.`,
+      id: `${baseId}-${suffix}`,
+      baseId,
+      formatBadge: 'Correct / Transform',
+      kind: 'text',
       dir: 'rtl',
+      inputDir: 'rtl',
+      context: `الجملة الأصلية:\n${c.originalSentenceAr}`,
+      prompt: c.promptAr,
+      placeholder: c.placeholderAr || 'اكتب الجملة المصوَّبة هنا...',
+      hint: c.hintAr,
+      grade: (ans: WizardAnswer) => {
+        const raw = (ans.text ?? '').trim();
+        const res = gradeCorrectTransform(
+          c,
+          raw,
+          arch.maxMarks,
+          v.correctFeedbackAr,
+          v.trapFeedbackAr,
+        );
+        return {
+          isCorrect: res.passed,
+          userAnswerDisplay: raw || '—',
+          modelAnswerDisplay: c.modelAnswerAr,
+          whyRight: res.feedbackAr,
+          whyWrong: res.feedbackAr,
+          explanation: res.feedbackAr,
+        };
+      },
     };
   }
-  if (c.type === 'extract_passage' && c.secondaryOptions && c.secondaryOptions.length >= 2 && c.correctSecondary) {
-    const idx = Math.max(0, c.secondaryOptions.indexOf(c.correctSecondary));
+
+  if (c.type === 'extract_passage') {
+    const hasSecondary = Boolean(
+      c.secondaryQuestionAr && c.secondaryOptions && c.secondaryOptions.length >= 2 && c.correctSecondary,
+    );
+    if (hasSecondary) {
+      const secOpts = shuffleArray(c.secondaryOptions!);
+      return {
+        id: `${baseId}-${suffix}`,
+        baseId,
+        formatBadge: 'Extract Passage',
+        kind: 'combo_choice_text',
+        dir: 'rtl',
+        context: c.passageAr,
+        prompt: c.promptAr,
+        choiceLabel: c.secondaryQuestionAr,
+        choiceOptions: secOpts,
+        choiceDir: 'rtl',
+        textLabel: 'اكتب الكلمة المستخرجة من الفقرة:',
+        textPlaceholder: 'اكتب الكلمة من الفقرة...',
+        textMultiline: false,
+        textDir: 'rtl',
+        hint: c.hintAr,
+        grade: (ans: WizardAnswer) => {
+          const raw = (ans.text ?? '').trim();
+          const sec = ans.choiceValue ?? '';
+          const res = gradeExtractPassage(
+            c,
+            { selectedToken: raw, secondaryAnswer: sec },
+            arch.maxMarks,
+            v.correctFeedbackAr,
+            v.trapFeedbackAr,
+          );
+          return {
+            isCorrect: res.passed,
+            userAnswerDisplay: `${raw || '—'} (${sec || '—'})`,
+            modelAnswerDisplay: res.modelAnswerAr ?? `${c.correctTokens[0]} — (${c.correctSecondary})`,
+            whyRight: res.feedbackAr,
+            whyWrong: res.feedbackAr,
+            explanation: res.feedbackAr,
+          };
+        },
+      };
+    }
+
     return {
-      id: v.id,
+      id: `${baseId}-${suffix}`,
+      baseId,
+      formatBadge: 'Extract Passage',
+      kind: 'text',
+      dir: 'rtl',
+      inputDir: 'rtl',
       context: c.passageAr,
-      prompt: c.secondaryQuestionAr ?? c.promptAr,
-      options: c.secondaryOptions,
-      correctIndex: idx,
+      prompt: c.promptAr,
+      placeholder: 'اكتب الكلمة المستخرجة من الفقرة...',
       hint: c.hintAr,
-      whyRight: v.correctFeedbackAr,
-      whyWrong: `${v.trapFeedbackAr} — الإجابة الصحيحة: ${c.correctSecondary}.`,
-      dir: 'rtl',
+      grade: (ans: WizardAnswer) => {
+        const raw = (ans.text ?? '').trim();
+        const res = gradeExtractPassage(
+          c,
+          { selectedToken: raw },
+          arch.maxMarks,
+          v.correctFeedbackAr,
+          v.trapFeedbackAr,
+        );
+        return {
+          isCorrect: res.passed,
+          userAnswerDisplay: raw || '—',
+          modelAnswerDisplay: res.modelAnswerAr ?? c.correctTokens[0],
+          whyRight: res.feedbackAr,
+          whyWrong: res.feedbackAr,
+          explanation: res.feedbackAr,
+        };
+      },
     };
   }
-  // Universal high-value whyWorks concept question present on every variant
+
+  if (c.type === 'reading_poetry') {
+    const shuffledChoices = shuffleArray(c.mcqOptions);
+    const correctMcqText = c.mcqOptions[c.correctMcqIndex];
+    return {
+      id: `${baseId}-${suffix}`,
+      baseId,
+      formatBadge: 'Reading & Poetry',
+      kind: 'combo_choice_text',
+      dir: 'rtl',
+      context: `${c.excerptTitleAr}\n${c.excerptLinesAr.join('\n')}`,
+      prompt: 'أجب عن الجزأين (الاختيار + السؤال المقالي):',
+      choiceLabel: c.mcqPromptAr,
+      choiceOptions: shuffledChoices,
+      choiceDir: 'rtl',
+      textLabel: c.writtenPromptAr,
+      textPlaceholder: 'اكتب الشرح أو موطن الجمال بإيجاز...',
+      textMultiline: true,
+      textDir: 'rtl',
+      hint: c.hintAr,
+      grade: (ans: WizardAnswer) => {
+        const pickedStr = ans.choiceValue ?? '';
+        const origIdx = c.mcqOptions.indexOf(pickedStr);
+        const writtenText = (ans.text ?? '').trim();
+        const res = gradeReadingPoetry(
+          c,
+          { mcqIndex: origIdx >= 0 ? origIdx : null, writtenText },
+          arch.maxMarks,
+          v.correctFeedbackAr,
+          v.trapFeedbackAr,
+        );
+        return {
+          isCorrect: res.passed,
+          userAnswerDisplay: `${pickedStr || '—'} | ${writtenText || '—'}`,
+          modelAnswerDisplay: `${correctMcqText} | ${c.modelWrittenAr}`,
+          whyRight: res.feedbackAr,
+          whyWrong: res.feedbackAr,
+          explanation: res.feedbackAr,
+        };
+      },
+    };
+  }
+
+  // expression_rubric
   return {
-    id: `${v.id}-why`,
-    context: c.type === 'correct_transform' ? c.originalSentenceAr : arch.whiteboard.sentenceHighlightAr,
-    prompt: v.whyWorksQuestionAr,
-    options: v.whyWorksOptionsAr,
-    correctIndex: v.whyWorksCorrectIdx,
-    hint: c.hintAr,
-    whyRight: v.correctFeedbackAr,
-    whyWrong: `${v.trapFeedbackAr} — الإجابة الصحيحة: ${v.whyWorksOptionsAr[v.whyWorksCorrectIdx]}.`,
+    id: `${baseId}-${suffix}`,
+    baseId,
+    formatBadge: 'Expression Writing',
+    kind: 'textarea',
     dir: 'rtl',
+    inputDir: 'rtl',
+    context: `${c.formatLabelAr} (اكتب ${c.minWords} كلمة على الأقل)`,
+    prompt: c.promptAr,
+    placeholder: 'اكتب التعبير المطلوب هنا...',
+    hint: c.hintAr,
+    grade: (ans: WizardAnswer) => {
+      const text = (ans.text ?? '').trim();
+      const res = gradeExpressionRubric(
+        c,
+        { text },
+        arch.maxMarks,
+        v.correctFeedbackAr,
+        v.trapFeedbackAr,
+      );
+      return {
+        isCorrect: res.passed,
+        userAnswerDisplay: text || '—',
+        modelAnswerDisplay: c.modelAnswerAr,
+        whyRight: res.feedbackAr,
+        whyWrong: res.feedbackAr,
+        explanation: res.feedbackAr,
+      };
+    },
   };
 }
 
-function variantToExam(v: ArchetypeVariant, arch: ArabicArchetype, useWhy: boolean): WizardExamQuestion {
-  if (useWhy) {
-    return {
-      id: `${v.id}-ex-why`,
-      context: arch.titleAr,
-      prompt: v.whyWorksQuestionAr,
-      options: v.whyWorksOptionsAr,
-      correctIndex: v.whyWorksCorrectIdx,
-      explanation: v.correctFeedbackAr,
-      dir: 'rtl',
-    };
-  }
-  const p = variantToPractice(v, arch);
+function variantWhyWorksToQuestion(
+  v: ArchetypeVariant,
+  arch: ArabicArchetype,
+  suffix: string,
+): WizardQuestion {
+  const { options, correctIndex } = shuffleMcqOptions(v.whyWorksOptionsAr, v.whyWorksCorrectIdx);
+  const baseId = `${v.id}-why`;
   return {
-    id: `${v.id}-ex`,
-    context: p.context,
-    prompt: p.prompt,
-    options: p.options,
-    correctIndex: p.correctIndex,
-    explanation: p.whyRight,
+    id: `${baseId}-${suffix}`,
+    baseId,
+    formatBadge: 'Why Rule MCQ',
+    kind: 'mcq',
     dir: 'rtl',
+    context:
+      v.challenge.type === 'correct_transform'
+        ? v.challenge.originalSentenceAr
+        : arch.whiteboard.sentenceHighlightAr ?? arch.titleAr,
+    prompt: v.whyWorksQuestionAr,
+    options,
+    correctIndex,
+    hint: v.challenge.hintAr,
+    grade: (ans: WizardAnswer) => {
+      const ok = ans.mcqIndex === correctIndex;
+      const picked = typeof ans.mcqIndex === 'number' ? options[ans.mcqIndex] : '—';
+      return {
+        isCorrect: ok,
+        userAnswerDisplay: picked,
+        modelAnswerDisplay: options[correctIndex],
+        whyRight: v.correctFeedbackAr,
+        whyWrong: `${v.trapFeedbackAr} — الصحيح: ${options[correctIndex]}.`,
+        explanation: v.correctFeedbackAr,
+      };
+    },
   };
 }
 
@@ -98,33 +298,55 @@ export const GuidedMissionHost: React.FC = () => {
   const lesson = useMemo<WizardLessonBundle | null>(() => {
     if (!params) return null;
     const arch = ARCHETYPES.find((a) => a.id === params.archetypeId) ?? ARCHETYPES[0];
-    const p1 = variantToPractice(arch.variants[0], arch);
-    const p2 = arch.variants[1]
-      ? variantToPractice(arch.variants[1], arch)
-      : {
-          id: `${arch.id}-p2`,
-          context: arch.whiteboard.sentenceHighlightAr,
-          prompt: arch.variants[0].whyWorksQuestionAr,
-          options: arch.variants[0].whyWorksOptionsAr,
-          correctIndex: arch.variants[0].whyWorksCorrectIdx,
-          hint: arch.whiteboard.ruleSummaryAr,
-          whyRight: arch.variants[0].correctFeedbackAr,
-          whyWrong: arch.variants[0].trapFeedbackAr,
-          dir: 'rtl' as const,
-        };
 
-    // Build 5 unique exam-style questions from this lesson + same branch
-    const examPool: WizardExamQuestion[] = [];
+    // Build comprehensive candidate pools across target archetype + peers for 5 distinct MOE formats
+    const ownCandidates: WizardQuestion[] = [];
     for (const v of arch.variants) {
-      examPool.push(variantToExam(v, arch, true));
+      ownCandidates.push(variantChallengeToQuestion(v, arch, 'own'));
+      ownCandidates.push(variantWhyWorksToQuestion(v, arch, 'own'));
     }
-    const peers = ARCHETYPES.filter((a) => a.id !== arch.id && a.branch === arch.branch).concat(
+
+    const peerArchs = ARCHETYPES.filter((a) => a.id !== arch.id && a.branch === arch.branch).concat(
       ARCHETYPES.filter((a) => a.id !== arch.id && a.branch !== arch.branch),
     );
-    for (const peer of peers) {
-      if (examPool.length >= 5) break;
-      if (peer.variants[0]) examPool.push(variantToExam(peer.variants[0], peer, false));
+    const peerCandidates: WizardQuestion[] = [];
+    for (const peer of peerArchs) {
+      for (const v of peer.variants) {
+        peerCandidates.push(variantChallengeToQuestion(v, peer, 'peer'));
+        peerCandidates.push(variantWhyWorksToQuestion(v, peer, 'peer'));
+      }
     }
+
+    // Practice (5): Anchor with 1-2 from current archetype + fill to 5 distinct MOE formats
+    const pAnchor = pickDiverseQuestions(ownCandidates, 'arabic', 2);
+    const pExclude = new Set(pAnchor.map((q) => q.baseId ?? q.id));
+    const pFormats = new Set(pAnchor.map((q) => q.formatBadge));
+    const pRest = pickDiverseQuestions(
+      peerCandidates,
+      'arabic',
+      5 - pAnchor.length,
+      pExclude,
+      pFormats,
+    );
+    const practice5 = [...pAnchor, ...pRest].slice(0, 5);
+
+    // Exam (5): Strictly non-overlapping with Practice, mixing Irab, Correct/Transform, Extract, Reading/Poetry, WhyWorks
+    const examExclude = new Set(practice5.map((q) => q.baseId ?? q.id));
+    const ownExamPool = arch.variants.flatMap((v) => [
+      variantChallengeToQuestion(v, arch, 'ex'),
+      variantWhyWorksToQuestion(v, arch, 'ex'),
+    ]);
+    const peerExamPool = peerArchs.flatMap((peer) =>
+      peer.variants.flatMap((v) => [
+        variantChallengeToQuestion(v, peer, 'ex'),
+        variantWhyWorksToQuestion(v, peer, 'ex'),
+      ]),
+    );
+    const eAnchor = pickDiverseQuestions(ownExamPool, 'arabic', 2, examExclude);
+    const eExclude2 = new Set([...examExclude, ...eAnchor.map((q) => q.baseId ?? q.id)]);
+    const eFormats = new Set(eAnchor.map((q) => q.formatBadge));
+    const eRest = pickDiverseQuestions(peerExamPool, 'arabic', 5 - eAnchor.length, eExclude2, eFormats);
+    const exam5 = [...eAnchor, ...eRest].slice(0, 5);
 
     return {
       subjectId: 'arabic',
@@ -143,8 +365,8 @@ export const GuidedMissionHost: React.FC = () => {
           scriptAr={arch.audioScriptAr}
         />
       ),
-      practice2: [p1, p2],
-      exam5: examPool.slice(0, 5),
+      practice5,
+      exam5,
     };
   }, [params]);
 
