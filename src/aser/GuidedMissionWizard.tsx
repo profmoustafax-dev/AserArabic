@@ -8,6 +8,7 @@ import {
   Lightbulb,
   RotateCcw,
   Undo2,
+  X,
   XCircle,
 } from 'lucide-react';
 import {
@@ -166,6 +167,33 @@ export function markSeenIds(subjectId: SubjectId, ids: string[]): void {
     const existing = loadSeenIds(subjectId);
     const merged = Array.from(new Set([...existing, ...ids])).slice(-120);
     localStorage.setItem(seenStorageKey(subjectId), JSON.stringify(merged));
+  } catch {
+    /* ignore storage quota errors */
+  }
+}
+
+export const QCOVERAGE_KEY = 'aser.qcoverage.v1';
+
+export function recordQuestionCoverage(
+  subjectId: SubjectId,
+  entries: Array<{ id: string; isCorrect: boolean }>,
+): void {
+  try {
+    const raw = localStorage.getItem(QCOVERAGE_KEY);
+    const map: Record<string, { seen: string[]; correct: string[] }> = raw ? JSON.parse(raw) : {};
+    const cur = map[subjectId] ?? { seen: [], correct: [] };
+    const seenSet = new Set(Array.isArray(cur.seen) ? cur.seen : []);
+    const correctSet = new Set(Array.isArray(cur.correct) ? cur.correct : []);
+    for (const item of entries) {
+      if (!item.id) continue;
+      seenSet.add(item.id);
+      if (item.isCorrect) correctSet.add(item.id);
+    }
+    map[subjectId] = {
+      seen: Array.from(seenSet).slice(-300),
+      correct: Array.from(correctSet).slice(-300),
+    };
+    localStorage.setItem(QCOVERAGE_KEY, JSON.stringify(map));
   } catch {
     /* ignore storage quota errors */
   }
@@ -604,8 +632,43 @@ interface Props {
 
 type PageNum = 1 | 2 | 3 | 4;
 
+const PAGE_HELP: Record<PageNum, { titleEn: string; lines: string[] }> = {
+  1: {
+    titleEn: 'How to Use · Page 1 (Explain)',
+    lines: [
+      '1) شغّل التسجيل الصوتي واسمع الشرح بالمصري مع المصطلحات الإنجليزي زي الامتحان.',
+      '2) بص على السبورة التفاعلية والألوان والأسهم عشان تثبّت الفكرة في دماغك.',
+      '3) لما تفهم الفكرة (في دقيقتين)، اضغط Next Page تحت عشان تبدأ التدريب.',
+    ],
+  },
+  2: {
+    titleEn: 'How to Use · Page 2 (Practice)',
+    lines: [
+      '1) قدامك 5 أسئلة تدريب متنوعة على 5 أفكار امتحان مختلفة — لو وقفت اضغط Show Hint.',
+      '2) اكتب إجابتك بكيبورد الموبايل العادي أو اختار الإجابة واضغط Check Answer.',
+      '3) التطبيق هيقولك فوراً ليه صح أو ليه غلط، وبعدين اضغط Next Question لحد ما تخلص الـ 5 أسئلة.',
+    ],
+  },
+  3: {
+    titleEn: 'How to Use · Page 3 (Mini-Exam)',
+    lines: [
+      '1) دي 5 أسئلة مطابقة لأسئلة النماذج الاسترشادية الرسمية — مفيش تلميحات هنا.',
+      '2) حل الأسئلة الـ 5 ورا بعض بـ Next Question، وفي السؤال الخامس اضغط Submit Exam.',
+      '3) أول ما تضغط Submit Exam هتظهرلك درجتك والإجابة النموذجية لكل سؤال عشان تراجعها.',
+    ],
+  },
+  4: {
+    titleEn: 'How to Use · Page 4 (Done)',
+    lines: [
+      '1) عاش يا آسر! خلصت الشرح والتدريب والامتحان السريع للدرس ده.',
+      '2) اضغط Finish & Return تحت عشان ترجع لتطبيق Super Aser ويتسجل الدرس وتتحسب الأسئلة في عداد النماذج.',
+    ],
+  },
+};
+
 export const GuidedMissionWizard: React.FC<Props> = ({ params, lesson, onRecordVerified }) => {
   const [page, setPage] = useState<PageNum>(1);
+  const [helpOpen, setHelpOpen] = useState(false);
   const startedAtRef = useRef<number>(Date.now());
   const emittedRef = useRef<boolean>(false);
   const seenMarkedRef = useRef<boolean>(false);
@@ -730,9 +793,19 @@ export const GuidedMissionWizard: React.FC<Props> = ({ params, lesson, onRecordV
               <ArrowLeft className="w-3.5 h-3.5" />
               <span>Back to Hub</span>
             </button>
-            <span className="text-xs font-bold text-[#F5B700]">
-              {lesson.subjectLabelEn} · Page {page} of 4
-            </span>
+            <div className="flex items-center gap-1.5">
+              <span className="text-xs font-bold text-[#F5B700]">
+                {lesson.subjectLabelEn} · {page}/4
+              </span>
+              <button
+                type="button"
+                onClick={() => setHelpOpen(true)}
+                className="min-h-[36px] px-2.5 rounded-lg bg-[#131A22] border border-[#24303F] text-sky-300 text-xs font-semibold inline-flex items-center gap-1"
+              >
+                <HelpCircle className="w-3.5 h-3.5" />
+                <span>How to Use?</span>
+              </button>
+            </div>
           </div>
 
           {/* 4-Step Visual Stepper */}
@@ -759,6 +832,37 @@ export const GuidedMissionWizard: React.FC<Props> = ({ params, lesson, onRecordV
           </div>
         </div>
       </header>
+
+      {/* Page-Specific How to Use? Modal */}
+      {helpOpen && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-[400px] rounded-2xl bg-[#131A22] border border-[#24303F] p-5 space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-sm font-bold text-white">{PAGE_HELP[page].titleEn}</h2>
+              <button
+                type="button"
+                onClick={() => setHelpOpen(false)}
+                className="min-h-[38px] min-w-[38px] rounded-lg bg-[#0B0F14] border border-[#24303F] flex items-center justify-center text-slate-300"
+                aria-label="Close"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="space-y-2 text-xs text-slate-200 leading-relaxed" dir="rtl">
+              {PAGE_HELP[page].lines.map((line, i) => (
+                <p key={i}>{line}</p>
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={() => setHelpOpen(false)}
+              className="w-full min-h-[44px] rounded-xl bg-[#F5B700] text-[#0B0F14] font-bold text-sm"
+            >
+              Got It
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Main Single-Page Content */}
       <main className="flex-1 px-4 pt-4 pb-[calc(104px+env(safe-area-inset-bottom))]">
@@ -892,6 +996,9 @@ export const GuidedMissionWizard: React.FC<Props> = ({ params, lesson, onRecordV
                   onClick={() => {
                     const result = currentPractice.grade(currentPAnswer);
                     setPGrades((prev) => ({ ...prev, [pIdx]: result }));
+                    recordQuestionCoverage(lesson.subjectId, [
+                      { id: currentPractice.baseId ?? currentPractice.id, isCorrect: result.isCorrect },
+                    ]);
                   }}
                   className="w-full min-h-[48px] rounded-xl bg-sky-500 disabled:bg-slate-700 disabled:text-slate-400 text-[#0B0F14] font-extrabold text-sm transition"
                 >
@@ -1185,7 +1292,14 @@ export const GuidedMissionWizard: React.FC<Props> = ({ params, lesson, onRecordV
                 <button
                   type="button"
                   disabled={!allExamAnswered}
-                  onClick={() => setESubmitted(true)}
+                  onClick={() => {
+                    const graded = examList.map((q, i) => ({
+                      id: q.baseId ?? q.id,
+                      isCorrect: q.grade(eAnswers[i] ?? {}).isCorrect,
+                    }));
+                    recordQuestionCoverage(lesson.subjectId, graded);
+                    setESubmitted(true);
+                  }}
                   className="flex-1 min-h-[52px] rounded-xl bg-emerald-500 disabled:bg-slate-800 disabled:text-slate-500 text-[#0B0F14] font-extrabold text-sm flex items-center justify-center gap-2"
                 >
                   <span>Submit Exam</span>
