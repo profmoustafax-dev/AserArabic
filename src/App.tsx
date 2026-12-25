@@ -1,5 +1,7 @@
 import { useEffect } from 'react';
 import { HashRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { parseDrop } from './aser/contract';
+import { GuidedMissionHost } from './aser/GuidedMissionHost';
 import { AskTutorDrawer } from './components/AskTutorDrawer';
 import { installMobileAudioUnlock } from './components/CairoAudioPlayer';
 import { fetchOrBuildDailyPlan, MyPlanDrawer } from './components/MyPlanDrawer';
@@ -16,8 +18,14 @@ import { ToolUnlockView } from './views/ToolUnlockView';
 export default function App() {
   useEffect(() => {
     installMobileAudioUnlock();
-    void fetchOrBuildDailyPlan();
+    if (!parseDrop(window.location.search)) {
+      void fetchOrBuildDailyPlan();
+    }
   }, []);
+
+  if (parseDrop(window.location.search)) {
+    return <GuidedMissionHost />;
+  }
 
   return (
     <HashRouter>
