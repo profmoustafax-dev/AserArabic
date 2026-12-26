@@ -180,18 +180,32 @@ export function recordQuestionCoverage(
 ): void {
   try {
     const raw = localStorage.getItem(QCOVERAGE_KEY);
-    const map: Record<string, { seen: string[]; correct: string[] }> = raw ? JSON.parse(raw) : {};
-    const cur = map[subjectId] ?? { seen: [], correct: [] };
+    const map: Record<
+      string,
+      { seen: string[]; correct: string[]; counts?: Record<string, number> }
+    > = raw ? JSON.parse(raw) : {};
+    const cur = map[subjectId] ?? { seen: [], correct: [], counts: {} };
     const seenSet = new Set(Array.isArray(cur.seen) ? cur.seen : []);
     const correctSet = new Set(Array.isArray(cur.correct) ? cur.correct : []);
+    const counts: Record<string, number> =
+      cur.counts && typeof cur.counts === 'object' ? { ...cur.counts } : {};
+
+    // Backfill count=1 for any previously seen IDs without a counter yet
+    for (const id of seenSet) {
+      if (!counts[id]) counts[id] = 1;
+    }
+
     for (const item of entries) {
       if (!item.id) continue;
       seenSet.add(item.id);
+      counts[item.id] = (counts[item.id] ?? 0) + 1;
       if (item.isCorrect) correctSet.add(item.id);
     }
+
     map[subjectId] = {
       seen: Array.from(seenSet).slice(-300),
       correct: Array.from(correctSet).slice(-300),
+      counts,
     };
     localStorage.setItem(QCOVERAGE_KEY, JSON.stringify(map));
   } catch {
