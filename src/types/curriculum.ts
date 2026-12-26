@@ -65,6 +65,7 @@ export interface CorrectTransformSpec {
   acceptedAnswers: string[];
   keyTokensRequired: string[];
   forbiddenTrapTokens?: string[];
+  strictOrthography?: boolean;
   modelAnswerAr: string;
   hintAr: string;
 }
@@ -78,6 +79,7 @@ export interface ReadingPoetrySpec {
   correctMcqIndex: number;
   writtenPromptAr: string;
   acceptedKeywords: string[];
+  acceptedKeywordGroups?: string[][];
   modelWrittenAr: string;
   hintAr: string;
 }
@@ -188,6 +190,9 @@ export interface SealedMirrorQuestion {
   options?: string[];
   correctOptionIndex?: number;
   acceptedKeywords?: string[];
+  acceptedKeywordGroups?: string[][];
+  strictOrthography?: boolean;
+  forbiddenTrapTokens?: string[];
   minWords?: number;
   modelAnswerAr: string;
 }

@@ -16,7 +16,12 @@ import { ARCHETYPE_MAP } from '../data/archetypes';
 import { computeRoiScore } from './roi';
 
 const DIACRITICS_REGEX = /[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED\u0640]/g;
+const PUNCT_REGEX = /[«»""''،؛؟.,:!()[\]{}\-–—/\\]/g;
 
+/**
+ * Semantic-lenient normalization for grammar / reading / expression meaning matching.
+ * Folds hamzas, alef maqsura, and taa marbuta.
+ */
 export function normalizeArabic(raw: string): string {
   return raw
     .replace(DIACRITICS_REGEX, '')
@@ -25,21 +30,152 @@ export function normalizeArabic(raw: string): string {
     .replace(/ة/g, 'ه')
     .replace(/ؤ/g, 'و')
     .replace(/ئ/g, 'ي')
-    .replace(/[«»""''،؛؟.,:!()[\]{}\-–—]/g, ' ')
+    .replace(PUNCT_REGEX, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 }
 
-export function normalizeArabicStrictHamza(raw: string): string {
+/**
+ * Strict orthography normalization for dictation & spelling (A17 / Q27).
+ * Strips ONLY tashkeel/tatweel & punctuation; preserves أ / إ / آ / ة / ه / ؤ / ئ / ء / ى / ي.
+ */
+export function normalizeArabicStrictOrthography(raw: string): string {
   return raw
     .replace(DIACRITICS_REGEX, '')
-    .replace(/[«»""''،؛؟.,:!()[\]{}\-–—]/g, ' ')
+    .replace(PUNCT_REGEX, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 }
+
+export const normalizeArabicStrictHamza = normalizeArabicStrictOrthography;
 
 export function roundHalf(value: number): number {
   return Math.round(value * 2) / 2;
+}
+
+/**
+ * Strips common proclitic Arabic prefixes (وال، فال، بال، كال، لل، ال، و، ف، ب، ك، ل)
+ * when the remaining stem has at least 2 letters.
+ */
+export function stripArabicLightPrefix(word: string): string {
+  if (!word) return '';
+  const multiPrefixes = ['وال', 'فال', 'بال', 'كال', 'لل', 'ال'];
+  for (const pre of multiPrefixes) {
+    if (word.startsWith(pre) && word.length - pre.length >= 2) {
+      return word.slice(pre.length);
+    }
+  }
+  const singlePrefixes = ['و', 'ف', 'ب', 'ك', 'ل'];
+  for (const pre of singlePrefixes) {
+    if (word.startsWith(pre) && word.length - pre.length >= 3) {
+      return word.slice(pre.length);
+    }
+  }
+  return word;
+}
+
+function splitWords(normalized: string): string[] {
+  return normalized ? normalized.split(' ').filter(Boolean) : [];
+}
+
+function wordsMatchSemantic(docWord: string, tokWord: string): boolean {
+  if (docWord === tokWord) return true;
+  // Short tokens (<= 2 chars like 'ان', 'اي', 'من', 'في', 'لا') require exact word match
+  // so they never match inside unrelated words.
+  if (tokWord.length <= 2) return false;
+
+  const docStem = stripArabicLightPrefix(docWord);
+  const tokStem = stripArabicLightPrefix(tokWord);
+  if (docStem === tokStem) return true;
+  if (docStem === tokWord || docWord === tokStem) return true;
+
+  // Allow common attached pronoun/plural suffixes for stems >= 3 chars (e.g., اخلاقه ~ اخلاق)
+  if (tokStem.length >= 3 && docStem.startsWith(tokStem)) {
+    const rest = docStem.slice(tokStem.length);
+    if (/^(ه|ها|هم|هن|كم|نا|ك|ي|ان|ين|ون|ات|ت|ا)$/.test(rest)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Semantic token/phrase matcher with word boundaries and light Arabic prefix handling.
+ */
+export function containsSemanticToken(rawOrNormText: string, token: string): boolean {
+  const normText = normalizeArabic(rawOrNormText);
+  const normTok = normalizeArabic(token);
+  if (!normText || !normTok) return false;
+
+  const docWords = splitWords(normText);
+  const tokWords = splitWords(normTok);
+  if (tokWords.length === 0 || docWords.length < tokWords.length) return false;
+
+  for (let i = 0; i <= docWords.length - tokWords.length; i++) {
+    let allMatch = true;
+    for (let j = 0; j < tokWords.length; j++) {
+      if (!wordsMatchSemantic(docWords[i + j], tokWords[j])) {
+        allMatch = false;
+        break;
+      }
+    }
+    if (allMatch) return true;
+  }
+  return false;
+}
+
+/**
+ * Strict orthography word/phrase matcher preserving hamzas, taa marbuta, and alef maqsura.
+ */
+export function containsStrictOrthographyToken(rawText: string, token: string): boolean {
+  const strictText = normalizeArabicStrictOrthography(rawText);
+  const strictTok = normalizeArabicStrictOrthography(token);
+  if (!strictText || !strictTok) return false;
+
+  const docWords = splitWords(strictText);
+  const tokWords = splitWords(strictTok);
+  if (tokWords.length === 0 || docWords.length < tokWords.length) return false;
+
+  for (let i = 0; i <= docWords.length - tokWords.length; i++) {
+    let allMatch = true;
+    for (let j = 0; j < tokWords.length; j++) {
+      const dw = docWords[i + j];
+      const tw = tokWords[j];
+      if (dw === tw) continue;
+      // Allow only exact attached conjunction 'و'/'ف'/'ب'/'ل'/'ك' when token itself has no such prefix
+      const prefixedMatch =
+        tw.length >= 3 &&
+        (dw === `و${tw}` || dw === `ف${tw}` || dw === `ب${tw}` || dw === `ك${tw}` || dw === `ل${tw}`);
+      if (!prefixedMatch) {
+        allMatch = false;
+        break;
+      }
+    }
+    if (allMatch) return true;
+  }
+  return false;
+}
+
+function distributeStepWeights(totalMarks: number, count: number): number[] {
+  if (count <= 0) return [];
+  const halfStepsTotal = Math.round(totalMarks * 2);
+  if (halfStepsTotal >= count) {
+    const baseHalf = Math.floor(halfStepsTotal / count);
+    let remainder = halfStepsTotal - baseHalf * count;
+    const weights: number[] = [];
+    for (let i = 0; i < count; i++) {
+      const add = remainder > 0 ? 1 : 0;
+      if (remainder > 0) remainder -= 1;
+      weights.push((baseHalf + add) / 2);
+    }
+    return weights;
+  }
+  // Fallback if there are more items than 0.5-mark units: exact 2-decimal split summing to totalMarks
+  const unit = Math.floor((totalMarks / count) * 100) / 100;
+  const weights = Array.from({ length: count }, () => unit);
+  const diff = Number((totalMarks - unit * count).toFixed(2));
+  weights[weights.length - 1] = Number((weights[weights.length - 1] + diff).toFixed(2));
+  return weights;
 }
 
 export function gradeIrabStepper(
@@ -53,29 +189,27 @@ export function gradeIrabStepper(
   const caseOk = normalizeArabic(answer.grammaticalCase) === normalizeArabic(spec.correctCase);
   const signOk = normalizeArabic(answer.sign) === normalizeArabic(spec.correctSign);
 
-  const stepWeight = roundHalf(maxMarks / 3);
-  const firstTwo = stepWeight;
-  const thirdWeight = Math.max(0.5, roundHalf(maxMarks - firstTwo * 2));
+  const [w0, w1, w2] = distributeStepWeights(maxMarks, 3);
 
   const steps: StepBreakdown[] = [
     {
       labelAr: 'الوظيفة النحوية',
-      earned: fnOk ? firstTwo : 0,
-      max: firstTwo,
+      earned: fnOk ? w0 : 0,
+      max: w0,
       passed: fnOk,
       noteAr: fnOk ? spec.correctFunction : `الصحيح: ${spec.correctFunction}`,
     },
     {
       labelAr: 'الحالة الإعرابية',
-      earned: caseOk ? firstTwo : 0,
-      max: firstTwo,
+      earned: caseOk ? w1 : 0,
+      max: w1,
       passed: caseOk,
       noteAr: caseOk ? spec.correctCase : `الصحيح: ${spec.correctCase}`,
     },
     {
       labelAr: 'علامة الإعراب',
-      earned: signOk ? thirdWeight : 0,
-      max: thirdWeight,
+      earned: signOk ? w2 : 0,
+      max: w2,
       passed: signOk,
       noteAr: signOk ? spec.correctSign : `الصحيح: ${spec.correctSign}`,
     },
@@ -123,11 +257,27 @@ export function gradeExtractPassage(
   trapAr?: string,
 ): GradeResult {
   const normSel = normalizeArabic(answer.selectedToken || '');
+  const selStem = stripArabicLightPrefix(normSel);
+
   const tokenOk = Boolean(
-    normSel && spec.correctTokens.some((tok) => normalizeArabic(tok) === normSel),
+    normSel &&
+      spec.correctTokens.some((tok) => {
+        const normTok = normalizeArabic(tok);
+        const tokStem = stripArabicLightPrefix(normTok);
+        return (
+          normSel === normTok ||
+          (selStem.length >= 2 && (selStem === tokStem || selStem === normTok || normSel === tokStem))
+        );
+      }),
   );
+
   const trapTriggered = Boolean(
-    normSel && spec.trapTokens?.some((tok) => normalizeArabic(tok) === normSel),
+    !tokenOk &&
+      normSel &&
+      spec.trapTokens?.some((tok) => {
+        const normTok = normalizeArabic(tok);
+        return normSel === normTok || stripArabicLightPrefix(normSel) === stripArabicLightPrefix(normTok);
+      }),
   );
 
   const hasSecondary = Boolean(spec.secondaryQuestionAr && spec.correctSecondary);
@@ -137,8 +287,7 @@ export function gradeExtractPassage(
 
   const steps: StepBreakdown[] = [];
   if (hasSecondary) {
-    const tokenMax = roundHalf(maxMarks * 0.5);
-    const secMax = roundHalf(maxMarks - tokenMax);
+    const [tokenMax, secMax] = distributeStepWeights(maxMarks, 2);
     steps.push({
       labelAr: 'استخراج الكلمة من الفقرة',
       earned: tokenOk ? tokenMax : 0,
@@ -147,7 +296,7 @@ export function gradeExtractPassage(
       noteAr: tokenOk ? answer.selectedToken : `الصحيح: ${spec.correctTokens[0]}`,
     });
     steps.push({
-      labelAr: 'تحديد النوع / الحكم',
+      labelAr: 'تحديد النوع / الوزن',
       earned: secondaryOk ? secMax : 0,
       max: secMax,
       passed: secondaryOk,
@@ -199,7 +348,11 @@ export function gradeCorrectTransform(
   correctAr?: string,
   trapAr?: string,
 ): GradeResult {
-  const norm = normalizeArabic(rawInput || '');
+  const isStrict = Boolean(spec.strictOrthography);
+  const norm = isStrict
+    ? normalizeArabicStrictOrthography(rawInput || '')
+    : normalizeArabic(rawInput || '');
+
   if (!norm) {
     return {
       earnedMarks: 0,
@@ -212,10 +365,30 @@ export function gradeCorrectTransform(
     };
   }
 
-  const strictHit = spec.acceptedAnswers.some((ans) => normalizeArabic(ans) === norm);
-  const matchedTokens = spec.keyTokensRequired.filter((tok) => norm.includes(normalizeArabic(tok)));
+  const strictHit = isStrict
+    ? spec.acceptedAnswers.some((ans) => normalizeArabicStrictOrthography(ans) === norm)
+    : spec.acceptedAnswers.some((ans) => normalizeArabic(ans) === norm);
+
+  const matchedTokens = spec.keyTokensRequired.filter((tok) =>
+    isStrict
+      ? containsStrictOrthographyToken(rawInput, tok)
+      : containsSemanticToken(rawInput, tok),
+  );
+
+  // Never let a forbiddenTrapToken collapse onto a required token!
   const hitTrap = Boolean(
-    spec.forbiddenTrapTokens?.some((trap) => norm.includes(normalizeArabic(trap))),
+    spec.forbiddenTrapTokens?.some((trap) => {
+      if (isStrict) {
+        return containsStrictOrthographyToken(rawInput, trap);
+      }
+      const trapLenient = normalizeArabic(trap);
+      const collidesWithRequired = spec.keyTokensRequired.some(
+        (req) => normalizeArabic(req) === trapLenient,
+      );
+      return collidesWithRequired
+        ? containsStrictOrthographyToken(rawInput, trap)
+        : containsSemanticToken(rawInput, trap);
+    }),
   );
 
   const allTokensHit =
@@ -225,14 +398,19 @@ export function gradeCorrectTransform(
   let earnedMarks = 0;
   if (passed) {
     earnedMarks = maxMarks;
-  } else if (matchedTokens.length > 0 && !hitTrap) {
-    earnedMarks = Math.max(0.5, roundHalf((matchedTokens.length / spec.keyTokensRequired.length) * maxMarks));
+  } else if (hitTrap) {
+    earnedMarks = 0;
+  } else if (matchedTokens.length > 0) {
+    earnedMarks = Math.max(
+      0.5,
+      roundHalf((matchedTokens.length / Math.max(1, spec.keyTokensRequired.length)) * maxMarks),
+    );
     if (earnedMarks >= maxMarks) earnedMarks = Math.max(0.5, roundHalf(maxMarks - 0.5));
   }
 
   const steps: StepBreakdown[] = [
     {
-      labelAr: 'تطبيق القاعدة النحوية/الإملائية',
+      labelAr: isStrict ? 'الدقة الإملائية (الهمزات والتاء المربوطة)' : 'تطبيق القاعدة النحوية/الصرفية',
       earned: earnedMarks,
       max: maxMarks,
       passed,
@@ -258,6 +436,65 @@ export function gradeCorrectTransform(
   };
 }
 
+function gradeWrittenShortAnswer(
+  rawText: string,
+  maxMarks: number,
+  acceptedKeywords: string[],
+  acceptedKeywordGroups?: string[][],
+  strictOrthography?: boolean,
+  forbiddenTrapTokens?: string[],
+): number {
+  const trimmed = (rawText || '').trim();
+  if (!trimmed) return 0;
+
+  if (strictOrthography) {
+    const hitTrap = Boolean(
+      forbiddenTrapTokens?.some((trap) => containsStrictOrthographyToken(trimmed, trap)),
+    );
+    if (hitTrap) return 0;
+
+    if (acceptedKeywords.length === 0) return 0;
+    const matched = acceptedKeywords.filter((kw) => containsStrictOrthographyToken(trimmed, kw));
+    const ratio = matched.length / acceptedKeywords.length;
+    if (ratio >= 0.75) return maxMarks;
+    if (ratio >= 0.5) return Math.min(maxMarks, Math.max(0.5, roundHalf(maxMarks * 0.6)));
+    if (matched.length >= 2) return Math.min(maxMarks, Math.max(0.5, roundHalf(maxMarks * 0.35)));
+    return 0;
+  }
+
+  // Multi-part grouped keyword grading: skipping any part NEVER scores full marks!
+  if (acceptedKeywordGroups && acceptedKeywordGroups.length > 0) {
+    const satisfied = acceptedKeywordGroups.filter((group) =>
+      group.some((kw) => containsSemanticToken(trimmed, kw)),
+    ).length;
+    if (satisfied === acceptedKeywordGroups.length) {
+      return maxMarks;
+    }
+    if (satisfied > 0) {
+      const partial = Math.max(0.5, roundHalf((satisfied / acceptedKeywordGroups.length) * maxMarks));
+      return Math.min(Math.max(0.5, roundHalf(maxMarks - 0.5)), partial);
+    }
+    return 0;
+  }
+
+  const normWritten = normalizeArabic(trimmed);
+  if (normWritten.length < 2) return 0;
+
+  const matchedKeywords = acceptedKeywords.filter((kw) => containsSemanticToken(trimmed, kw));
+  const ratio = acceptedKeywords.length > 0 ? matchedKeywords.length / acceptedKeywords.length : 0;
+
+  if (acceptedKeywords.length === 1) {
+    return matchedKeywords.length === 1 ? maxMarks : 0;
+  }
+  if (ratio >= 0.5 || matchedKeywords.length >= 2) {
+    return maxMarks;
+  }
+  if (matchedKeywords.length === 1) {
+    return Math.min(maxMarks, Math.max(0.5, roundHalf(maxMarks * 0.5)));
+  }
+  return 0;
+}
+
 export function gradeReadingPoetry(
   spec: ReadingPoetrySpec,
   answer: { mcqIndex: number | null; writtenText: string },
@@ -269,21 +506,12 @@ export function gradeReadingPoetry(
   const writtenMax = roundHalf(maxMarks - mcqMax);
 
   const mcqOk = answer.mcqIndex === spec.correctMcqIndex;
-  const normWritten = normalizeArabic(answer.writtenText || '');
-  const matchedKeywords = spec.acceptedKeywords.filter((kw) =>
-    normWritten.includes(normalizeArabic(kw)),
+  const writtenEarned = gradeWrittenShortAnswer(
+    answer.writtenText || '',
+    writtenMax,
+    spec.acceptedKeywords,
+    spec.acceptedKeywordGroups,
   );
-  const ratio =
-    spec.acceptedKeywords.length > 0 ? matchedKeywords.length / spec.acceptedKeywords.length : 0;
-
-  let writtenEarned = 0;
-  if (normWritten.length >= 6) {
-    if (ratio >= 0.5 || matchedKeywords.length >= 2) {
-      writtenEarned = writtenMax;
-    } else if (matchedKeywords.length === 1) {
-      writtenEarned = Math.min(writtenMax, Math.max(0.5, roundHalf(writtenMax * 0.5)));
-    }
-  }
 
   const mcqEarned = mcqOk ? mcqMax : 0;
   const earnedMarks = Math.min(maxMarks, roundHalf(mcqEarned + writtenEarned));
@@ -298,7 +526,7 @@ export function gradeReadingPoetry(
       noteAr: mcqOk ? 'إجابة صحيحة' : `الصحيح: ${spec.mcqOptions[spec.correctMcqIndex]}`,
     },
     {
-      labelAr: 'الشرح / موطن الجمال',
+      labelAr: 'الشرح / الفهم / موطن الجمال',
       earned: writtenEarned,
       max: writtenMax,
       passed: writtenEarned >= writtenMax,
@@ -336,7 +564,8 @@ export function gradeExpressionRubric(
 ): GradeResult {
   const trimmed = (answer.text || '').trim();
   const words = trimmed ? trimmed.split(/\s+/).filter(Boolean) : [];
-  const norm = normalizeArabic(trimmed);
+  const itemCount = spec.checklistItemsAr.length + 1;
+  const weights = distributeStepWeights(maxMarks, itemCount);
 
   if (words.length === 0) {
     return {
@@ -345,33 +574,38 @@ export function gradeExpressionRubric(
       passed: false,
       trapTriggered: false,
       feedbackAr: 'اكتب النص الأول يا آسر عشان نراجعه على معايير التصحيح.',
-      steps: spec.checklistItemsAr.map((item) => ({
-        labelAr: item.labelAr,
-        earned: 0,
-        max: roundHalf(maxMarks / Math.max(1, spec.checklistItemsAr.length)),
-        passed: false,
-      })),
+      steps: [
+        {
+          labelAr: `الالتزام بالطول المناسب (${spec.minWords}+ كلمة)`,
+          earned: 0,
+          max: weights[0],
+          passed: false,
+        },
+        ...spec.checklistItemsAr.map((item, idx) => ({
+          labelAr: item.labelAr,
+          earned: 0,
+          max: weights[idx + 1],
+          passed: false,
+        })),
+      ],
       modelAnswerAr: spec.modelAnswerAr,
     };
   }
 
   const lengthOk =
-    words.length >= spec.minWords && (!spec.maxWords || words.length <= spec.maxWords + 12);
-
-  const itemCount = spec.checklistItemsAr.length + 1;
-  const baseUnit = maxMarks / itemCount;
+    words.length >= spec.minWords && (!spec.maxWords || words.length <= spec.maxWords + 25);
 
   const steps: StepBreakdown[] = [
     {
       labelAr: `الالتزام بالطول المناسب (${spec.minWords}+ كلمة)`,
-      earned: lengthOk ? roundHalf(baseUnit) : 0,
-      max: roundHalf(baseUnit),
+      earned: lengthOk ? weights[0] : 0,
+      max: weights[0],
       passed: lengthOk,
       noteAr: `كتبت ${words.length} كلمة`,
     },
-    ...spec.checklistItemsAr.map((item) => {
-      const hit = item.keywords.some((kw) => norm.includes(normalizeArabic(kw)));
-      const itemMax = roundHalf(baseUnit);
+    ...spec.checklistItemsAr.map((item, idx) => {
+      const hit = item.keywords.some((kw) => containsSemanticToken(trimmed, kw));
+      const itemMax = weights[idx + 1];
       return {
         labelAr: item.labelAr,
         earned: hit ? itemMax : 0,
@@ -408,7 +642,7 @@ const BRANCH_LABELS: Record<ArabicBranch, string> = {
   reading: 'ثانياً: القراءة',
   texts: 'ثالثاً: النصوص الأدبية',
   nahw: 'رابعاً: النحو',
-  mechanics: 'خامساً: الخط والإملاء',
+  mechanics: 'خامساً وسادساً: الخط والإملاء',
 };
 
 export function gradeSealedMirrorExam(
@@ -444,13 +678,12 @@ export function gradeSealedMirrorExam(
       const text = (entry?.text || '').trim();
       if (text.length > 0) {
         answered = true;
-        const norm = normalizeArabic(text);
         const keywords = q.acceptedKeywords || [];
-        const matched = keywords.filter((kw) => norm.includes(normalizeArabic(kw)));
         const wordsCount = text.split(/\s+/).filter(Boolean).length;
 
         if (q.kind === 'essay') {
           const minW = q.minWords || 12;
+          const matched = keywords.filter((kw) => containsSemanticToken(text, kw));
           const kwRatio = keywords.length > 0 ? matched.length / keywords.length : 0;
           if (wordsCount >= minW && kwRatio >= 0.5) {
             earned = q.marks;
@@ -460,14 +693,14 @@ export function gradeSealedMirrorExam(
             earned = Math.min(q.marks, Math.max(0.5, roundHalf(q.marks * 0.3)));
           }
         } else {
-          if (keywords.length > 0) {
-            const ratio = matched.length / keywords.length;
-            if (ratio >= 0.5 || matched.length >= 2) {
-              earned = q.marks;
-            } else if (matched.length === 1) {
-              earned = Math.min(q.marks, Math.max(0.5, roundHalf(q.marks * 0.5)));
-            }
-          }
+          earned = gradeWrittenShortAnswer(
+            text,
+            q.marks,
+            keywords,
+            q.acceptedKeywordGroups,
+            q.strictOrthography,
+            q.forbiddenTrapTokens,
+          );
         }
       }
     }

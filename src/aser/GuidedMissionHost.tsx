@@ -272,7 +272,13 @@ function variantWhyWorksToQuestion(
     context:
       v.challenge.type === 'correct_transform'
         ? v.challenge.originalSentenceAr
-        : arch.whiteboard.sentenceHighlightAr ?? arch.titleAr,
+        : v.challenge.type === 'irab_stepper'
+          ? v.challenge.sentenceAr
+          : v.challenge.type === 'extract_passage'
+            ? v.challenge.passageAr
+            : v.challenge.type === 'reading_poetry'
+              ? v.challenge.excerptLinesAr.join('\n')
+              : arch.whiteboard.sentenceHighlightAr ?? arch.titleAr,
     prompt: v.whyWorksQuestionAr,
     options,
     correctIndex,
