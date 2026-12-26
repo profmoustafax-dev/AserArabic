@@ -1,12 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import { ChevronDown, ChevronUp, Loader2, Pause, Play, Volume2 } from 'lucide-react';
 import { apiUrl, assetUrl } from '../lib/apiConfig';
+import { iosAudioPlayer, unlockIosAudioSync } from '../lib/iosAudioPlayback';
 import { getOfflineClip, putOfflineClip } from '../lib/offlineAudioDb';
 import { useAserStore } from '../store/useAserStore';
 
 const SPEEDS: Array<1 | 1.15 | 1.25 | 1.5> = [1, 1.15, 1.25, 1.5];
 
-let sharedAudioEl: HTMLAudioElement | null = null;
 let audioUnlocked = false;
 let activePlayerId: string | null = null;
 const listeners = new Set<() => void>();
@@ -15,35 +15,12 @@ function notifyListeners() {
   listeners.forEach((fn) => fn());
 }
 
-function getSharedAudio(): HTMLAudioElement {
-  if (!sharedAudioEl) {
-    sharedAudioEl = new Audio();
-    sharedAudioEl.preload = 'none';
-    const anyAudio = sharedAudioEl as HTMLAudioElement & {
-      preservesPitch?: boolean;
-      webkitPreservesPitch?: boolean;
-    };
-    anyAudio.preservesPitch = true;
-    anyAudio.webkitPreservesPitch = true;
-    sharedAudioEl.addEventListener('ended', () => {
-      activePlayerId = null;
-      notifyListeners();
-    });
-    sharedAudioEl.addEventListener('pause', () => {
-      notifyListeners();
-    });
-  }
-  return sharedAudioEl;
-}
-
 export function installMobileAudioUnlock(): void {
   if (typeof window === 'undefined' || audioUnlocked) return;
   const unlock = () => {
     if (audioUnlocked) return;
     audioUnlocked = true;
-    const el = getSharedAudio();
-    // Touch audio element cleanly inside pointerdown gesture without muting
-    el.muted = false;
+    unlockIosAudioSync();
     window.removeEventListener('pointerdown', unlock);
   };
   window.addEventListener('pointerdown', unlock, { passive: true });
@@ -72,12 +49,11 @@ export const CairoAudioPlayer: React.FC<CairoAudioPlayerProps> = ({
   const [status, setStatus] = useState<'idle' | 'loading' | 'playing' | 'tap-to-play' | 'transcript-fallback'>('idle');
   const [statusNote, setStatusNote] = useState('');
   const [showTranscript, setShowTranscript] = useState(defaultTranscriptOpen);
-  const [cachedBlobUrl, setCachedBlobUrl] = useState<string | null>(null);
+  const [cachedBlob, setCachedBlob] = useState<Blob | null>(null);
 
   useEffect(() => {
     const sync = () => {
-      const el = getSharedAudio();
-      if (activePlayerId === id && !el.paused) {
+      if (activePlayerId === id && iosAudioPlayer.isPlaying()) {
         setStatus('playing');
       } else if (status === 'playing') {
         setStatus('idle');
@@ -90,50 +66,69 @@ export const CairoAudioPlayer: React.FC<CairoAudioPlayerProps> = ({
   }, [id, status]);
 
   useEffect(() => {
-    const el = getSharedAudio();
-    el.playbackRate = audioSpeed;
+    iosAudioPlayer.setPlaybackRate(audioSpeed);
   }, [audioSpeed]);
 
-  useEffect(() => {
-    return () => {
-      if (cachedBlobUrl) URL.revokeObjectURL(cachedBlobUrl);
-    };
-  }, [cachedBlobUrl]);
-
-  const playUrl = async (url: string) => {
-    const el = getSharedAudio();
-    el.pause();
-    el.src = url;
-    el.playbackRate = audioSpeed;
+  const playResolvedBlob = async (blob: Blob | null, staticUrl: string | null) => {
     activePlayerId = id;
-    try {
-      await el.play();
-      setStatus('playing');
-      setStatusNote('');
-      notifyListeners();
-    } catch (err) {
-      if (err instanceof Error && err.name === 'NotAllowedError') {
-        setStatus('tap-to-play');
-        setStatusNote('Tap to play audio');
-      } else {
+    const ok = await iosAudioPlayer.play({
+      blob,
+      staticUrl,
+      playbackRate: audioSpeed,
+      onPlay: () => {
+        setStatus('playing');
+        setStatusNote('');
+        notifyListeners();
+      },
+      onPause: () => {
+        if (activePlayerId === id) setStatus('idle');
+        notifyListeners();
+      },
+      onEnded: () => {
+        if (activePlayerId === id) activePlayerId = null;
+        setStatus('idle');
+        notifyListeners();
+      },
+      onError: () => {
+        if (activePlayerId === id) activePlayerId = null;
         setStatus('transcript-fallback');
         setShowTranscript(true);
         setStatusNote('Audio playback unavailable — Cairo transcript opened below.');
-      }
+        notifyListeners();
+      },
+    });
+    if (!ok) {
+      setStatus('transcript-fallback');
+      setShowTranscript(true);
+      setStatusNote('Audio playback unavailable — Cairo transcript opened below.');
     }
   };
 
   const handleTogglePlay = async () => {
-    const el = getSharedAudio();
-    if (activePlayerId === id && !el.paused) {
-      el.pause();
+    // MUST unlock Web Audio synchronously inside user tap BEFORE any await!
+    unlockIosAudioSync();
+
+    if (activePlayerId === id && iosAudioPlayer.isPlaying()) {
+      iosAudioPlayer.pause();
       setStatus('idle');
       notifyListeners();
       return;
     }
 
-    if (cachedBlobUrl) {
-      await playUrl(cachedBlobUrl);
+    if (activePlayerId === id && iosAudioPlayer.isPaused()) {
+      const resumed = await iosAudioPlayer.resume();
+      if (resumed) {
+        setStatus('playing');
+        setStatusNote('');
+        notifyListeners();
+        return;
+      }
+    }
+
+    const staticUrl = staticRelPath ? assetUrl(staticRelPath) : null;
+
+    if (cachedBlob) {
+      await playResolvedBlob(cachedBlob, staticUrl);
       return;
     }
 
@@ -145,25 +140,22 @@ export const CairoAudioPlayer: React.FC<CairoAudioPlayerProps> = ({
     // 0. Check permanent IndexedDB offline store FIRST (0ms, iOS Safari Airplane-Mode safe!)
     const offlineBlob = await getOfflineClip(storageKey);
     if (offlineBlob) {
-      const blobUrl = URL.createObjectURL(offlineBlob);
-      setCachedBlobUrl(blobUrl);
-      await playUrl(blobUrl);
+      setCachedBlob(offlineBlob);
+      await playResolvedBlob(offlineBlob, staticUrl);
       return;
     }
 
-    // 1. Try pre-generated .m4a asset as Blob (iOS Safari safe!)
-    if (staticRelPath) {
+    // 1. Try pre-generated .m4a asset as Blob (decoded via Web Audio API — zero iOS blob: bug!)
+    if (staticUrl) {
       try {
-        const url = assetUrl(staticRelPath);
-        const resp = await fetch(url);
+        const resp = await fetch(staticUrl);
         const ct = (resp.headers.get('content-type') || '').toLowerCase();
         if (resp.ok && (ct.startsWith('audio/') || ct.includes('mp4') || ct.includes('octet-stream'))) {
           const blob = await resp.blob();
           if (blob.size > 512) {
             void putOfflineClip(storageKey, blob);
-            const blobUrl = URL.createObjectURL(blob);
-            setCachedBlobUrl(blobUrl);
-            await playUrl(blobUrl);
+            setCachedBlob(blob);
+            await playResolvedBlob(blob, staticUrl);
             return;
           }
         }
@@ -193,9 +185,8 @@ export const CairoAudioPlayer: React.FC<CairoAudioPlayerProps> = ({
         const blob = await resp.blob();
         if (blob.size > 512) {
           void putOfflineClip(storageKey, blob);
-          const blobUrl = URL.createObjectURL(blob);
-          setCachedBlobUrl(blobUrl);
-          await playUrl(blobUrl);
+          setCachedBlob(blob);
+          await playResolvedBlob(blob, staticUrl);
           return;
         }
       }
