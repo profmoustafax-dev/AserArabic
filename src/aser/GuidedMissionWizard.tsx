@@ -669,6 +669,9 @@ const PAGE_HELP: Record<PageNum, { titleEn: string; lines: string[] }> = {
 export const GuidedMissionWizard: React.FC<Props> = ({ params, lesson, onRecordVerified }) => {
   const [page, setPage] = useState<PageNum>(1);
   const [helpOpen, setHelpOpen] = useState(false);
+  const [elapsedSec, setElapsedSec] = useState(0);
+  const [qStallSec, setQStallSec] = useState(0);
+  const isQuickStart = params.blockMin <= 2;
   const startedAtRef = useRef<number>(Date.now());
   const emittedRef = useRef<boolean>(false);
   const seenMarkedRef = useRef<boolean>(false);
@@ -685,10 +688,26 @@ export const GuidedMissionWizard: React.FC<Props> = ({ params, lesson, onRecordV
   const [eAnswers, setEAnswers] = useState<Record<number, WizardAnswer>>({});
   const [eSubmitted, setESubmitted] = useState(false);
 
-  const practiceList = useMemo(() => lesson.practice5.slice(0, 5), [lesson.practice5]);
+  const practiceList = useMemo(
+    () => lesson.practice5.slice(0, isQuickStart ? 2 : 5),
+    [lesson.practice5, isQuickStart],
+  );
   const examList = useMemo(() => lesson.exam5.slice(0, 5), [lesson.exam5]);
   const currentPractice = practiceList[pIdx];
   const currentExam = examList[eIdx];
+
+  // Calm 12-min focus timer + 180s per-question struggle ceiling (Stage 1/2 evidence)
+  useEffect(() => {
+    const t = window.setInterval(() => {
+      setElapsedSec(Math.floor((Date.now() - startedAtRef.current) / 1000));
+      setQStallSec((s) => s + 1);
+    }, 1000);
+    return () => window.clearInterval(t);
+  }, []);
+
+  useEffect(() => {
+    setQStallSec(0);
+  }, [page, pIdx, eIdx]);
 
   // Record chosen practice IDs in localStorage['sa_seen_p_<subject>'] once per session
   useEffect(() => {
@@ -733,7 +752,8 @@ export const GuidedMissionWizard: React.FC<Props> = ({ params, lesson, onRecordV
     const examAnsweredCount = examList.filter((q, i) => isAnswerComplete(q, eAnswers[i])).length;
     const totalAttempts = pCheckedCount + (eSubmitted ? examList.length : examAnsweredCount);
     const totalPasses = pPasses + (eSubmitted ? examScore : 0);
-    const completed = page === 4 || eSubmitted || totalAttempts >= 5;
+    const completed =
+      page === 4 || eSubmitted || (isQuickStart ? totalAttempts >= 2 : totalAttempts >= 5);
 
     if (onRecordVerified && totalAttempts > 0) {
       try {
@@ -774,7 +794,13 @@ export const GuidedMissionWizard: React.FC<Props> = ({ params, lesson, onRecordV
     window.location.assign(HUB_URL);
   };
 
-  const stepLabels = ['1. Explain', '2. Practice (5)', '3. Exam (5)', '4. Done'];
+  const stepLabels = isQuickStart
+    ? ['1. Explain', '2. Practice (2)', '3. Exam (Opt)', '4. Done']
+    : ['1. Explain', '2. Practice (5)', '3. Exam (5)', '4. Done'];
+  const mm = String(Math.floor(elapsedSec / 60)).padStart(2, '0');
+  const ss = String(elapsedSec % 60).padStart(2, '0');
+  const showStruggleNudge = page === 2 && !pGrades[pIdx] && qStallSec >= 180;
+  const showBreakNudge = !isQuickStart && elapsedSec >= 720 && page < 4;
   const currentPGrade = pGrades[pIdx];
   const currentPAnswer = pAnswers[pIdx] ?? {};
   const currentPHintOpen = Boolean(pShowHint[pIdx]);
@@ -794,6 +820,9 @@ export const GuidedMissionWizard: React.FC<Props> = ({ params, lesson, onRecordV
               <span>Back to Hub</span>
             </button>
             <div className="flex items-center gap-1.5">
+              <span className="text-[11px] font-mono font-bold px-2 py-0.5 rounded bg-[#131A22] border border-[#24303F] text-slate-300">
+                {mm}:{ss}
+              </span>
               <span className="text-xs font-bold text-[#F5B700]">
                 {lesson.subjectLabelEn} · {page}/4
               </span>
@@ -975,6 +1004,26 @@ export const GuidedMissionWizard: React.FC<Props> = ({ params, lesson, onRecordV
                   dir="rtl"
                 >
                   <strong>تلميح:</strong> {currentPractice.hint}
+                </div>
+              )}
+
+              {/* 12/3 Systematic Break Nudge (gentle, never forces exit) */}
+              {showBreakNudge && (
+                <div
+                  className="rounded-xl bg-sky-500/10 border border-sky-500/40 px-3.5 py-2.5 text-xs text-sky-200 leading-relaxed"
+                  dir="rtl"
+                >
+                  عدّى ١٢ دقيقة تركيز — لو حاسس بتعب خد راحة ٣ دقايق، أو كمّل لو مستمتع!
+                </div>
+              )}
+
+              {/* 180s Struggle Ceiling Nudge (Stage 1/2 Cheap Intel rule) */}
+              {showStruggleNudge && (
+                <div
+                  className="rounded-xl bg-amber-500/10 border border-amber-500/45 px-3.5 py-2.5 text-xs text-amber-200 leading-relaxed"
+                  dir="rtl"
+                >
+                  السؤال ده معطّلك شوية — اضغط <strong>Show Hint</strong> فوق وخد المعلومة ببلاش (Cheap Intel) بدون أي خصم!
                 </div>
               )}
 
@@ -1251,6 +1300,18 @@ export const GuidedMissionWizard: React.FC<Props> = ({ params, lesson, onRecordV
               >
                 Previous
               </button>
+              {isQuickStart && pIdx + 1 >= practiceList.length && currentPGrade && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    emitReceipt('done');
+                    setPage(4);
+                  }}
+                  className="min-h-[52px] px-3.5 rounded-xl bg-emerald-500 text-[#0B0F14] font-extrabold text-xs whitespace-nowrap"
+                >
+                  Finish Quick Start ✓
+                </button>
+              )}
               <button
                 type="button"
                 disabled={!currentPGrade}
@@ -1263,7 +1324,13 @@ export const GuidedMissionWizard: React.FC<Props> = ({ params, lesson, onRecordV
                 }}
                 className="flex-1 min-h-[52px] rounded-xl bg-[#F5B700] disabled:bg-slate-800 disabled:text-slate-500 text-[#0B0F14] font-extrabold text-sm flex items-center justify-center gap-2"
               >
-                <span>{pIdx + 1 < practiceList.length ? 'Next Question' : 'Next Page'}</span>
+                <span>
+                  {pIdx + 1 < practiceList.length
+                    ? 'Next Question'
+                    : isQuickStart
+                      ? 'Optional Exam →'
+                      : 'Next Page'}
+                </span>
                 <ArrowRight className="w-4 h-4" />
               </button>
             </>
