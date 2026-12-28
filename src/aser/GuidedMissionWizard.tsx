@@ -803,6 +803,38 @@ export const GuidedMissionWizard: React.FC<Props> = ({ params, lesson, onRecordV
     localStorage.setItem(OUTBOX_KEY, JSON.stringify([...box, ev].slice(-120)));
   };
 
+  const emitReceiptRef = useRef(emitReceipt);
+  emitReceiptRef.current = emitReceipt;
+  const pageRef = useRef(page);
+  pageRef.current = page;
+  const progressCountRef = useRef(0);
+  progressCountRef.current = pCheckedCount + (eSubmitted ? 5 : 0);
+
+  // Auto-save verified receipt as soon as Aser reaches Page 4 (so closing Safari never loses a finished round!)
+  useEffect(() => {
+    if (page === 4) {
+      emitReceiptRef.current('done');
+    }
+  }, [page]);
+
+  // Safety net: if Aser swipes back or closes iPhone Safari after answering questions without tapping Back to Hub
+  useEffect(() => {
+    const flushOnLeave = () => {
+      if (progressCountRef.current > 0) {
+        emitReceiptRef.current(pageRef.current === 4 ? 'done' : 'early');
+      }
+    };
+    const onVis = () => {
+      if (document.visibilityState === 'hidden') flushOnLeave();
+    };
+    window.addEventListener('pagehide', flushOnLeave);
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      window.removeEventListener('pagehide', flushOnLeave);
+      document.removeEventListener('visibilitychange', onVis);
+    };
+  }, []);
+
   const handleReturnToHub = (exit: DropEvent['exit']) => {
     emitReceipt(exit);
     window.location.assign(HUB_URL);
